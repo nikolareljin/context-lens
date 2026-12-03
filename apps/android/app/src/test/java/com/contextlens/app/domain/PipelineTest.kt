@@ -64,6 +64,8 @@ class PipelineTest {
     private fun harness(
         models: ModelSource,
         verifyTimeoutMs: Long = 1_000,
+        gateTimeoutMs: Long = HybridContextPipeline.GATE_TIMEOUT_MS,
+        slowGateTimeoutMs: Long = HybridContextPipeline.SLOW_GATE_TIMEOUT_MS,
         pauses: MutableList<Long> = mutableListOf(),
         pause: suspend (Long) -> Unit = { synchronized(pauses) { pauses += it } },
         online: () -> Boolean = { true },
@@ -74,6 +76,7 @@ class PipelineTest {
         val scope = CoroutineScope(kotlinx.coroutines.Dispatchers.Default + Job())
         val p = HybridContextPipeline(
             scope, session, models, prompts, EgressLedger(), log,
+            gateTimeoutMs = gateTimeoutMs, slowGateTimeoutMs = slowGateTimeoutMs,
             verifyTimeoutMs = verifyTimeoutMs, pause = pause, online = online, cloudProject = cloudProject,
         )
         return Harness(p, session, log, scope)
@@ -524,6 +527,51 @@ class PipelineTest {
         assertTrue(h.pipeline.checks.value.isEmpty())
         assertTrue(h.pipeline.ledger.entries.value.isEmpty())
         assertEquals(PipelineCounts(), h.pipeline.counts.value)
+        h.scope.cancel()
+    }
+
+    /** Takes [firstDelayMs] on the first call (a model still loading), then answers at once. */
+    private fun loadingGate(firstDelayMs: Long, laterDelayMs: Long = 0): FakeModel {
+        var calls = 0
+        return FakeModel("gate") {
+            kotlinx.coroutines.delay(if (calls++ == 0) firstDelayMs else laterDelayMs)
+            ModelReply(claimJson, "ON_DEVICE")
+        }
+    }
+
+    @Test
+    fun strictTriesOnceMoreWithALongerLimitAfterATimeout() {
+        val strict = loadingGate(firstDelayMs = 2_000)
+        val h = harness(FakeSource(strict, gate(claimJson), listOf(verifier())), gateTimeoutMs = 200, slowGateTimeoutMs = 2_000)
+        val check = h.settle(h.pipeline.submit("They raised bus fares here last month.")!!)
+        assertEquals(Stage.DONE, check.stage)
+        assertEquals(null, check.note)
+        assertEquals(2, strict.prompts.size)
+        assertTrue(h.pipeline.ledger.entries.value.none { it.kind == EgressKind.RAW_TEXT })
+        assertEquals(1, h.pipeline.counts.value.readOnPhone)
+        val gates = h.log.entries.value.filter { it.model.startsWith("gatekeeper") }
+        assertEquals(listOf("timed out; trying again for up to 2 s", "ok"), gates.sortedBy { it.atMillis }.map { it.outcome })
+        h.scope.cancel()
+    }
+
+    @Test
+    fun strictGivesUpWhenTheLongerTryTimesOutToo() {
+        val strict = loadingGate(firstDelayMs = 5_000, laterDelayMs = 5_000)
+        val h = harness(FakeSource(strict, gate(claimJson), listOf(verifier())), gateTimeoutMs = 100, slowGateTimeoutMs = 300)
+        val check = h.settle(h.pipeline.submit("They raised bus fares here last month.")!!)
+        assertEquals(Stage.FAILED, check.stage)
+        assertEquals("gatekeeper: timed out", check.note)
+        assertEquals(2, strict.prompts.size)
+        h.scope.cancel()
+    }
+
+    @Test
+    fun balancedTimeoutIsNotRetried() {
+        val balanced = loadingGate(firstDelayMs = 5_000)
+        val h = harness(FakeSource(gate(claimJson), balanced, listOf(verifier())), gateTimeoutMs = 100, slowGateTimeoutMs = 2_000)
+        h.pipeline.setMode(PrivacyMode.BALANCED)
+        assertEquals(Stage.FAILED, h.settle(h.pipeline.submit("They raised bus fares here last month.")!!).stage)
+        assertEquals(1, balanced.prompts.size)
         h.scope.cancel()
     }
 }

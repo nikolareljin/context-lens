@@ -114,6 +114,8 @@ class HybridContextPipeline(
     private val callLog: CallLog? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     private val gateTimeoutMs: Long = GATE_TIMEOUT_MS,
+    /** The second, longer try in Strict after the phone's model timed out (it may still be loading). */
+    private val slowGateTimeoutMs: Long = SLOW_GATE_TIMEOUT_MS,
     private val verifyTimeoutMs: Long = VERIFY_TIMEOUT_MS,
     /** Waits before asking the phone's model again after it refused for its usage quota (Strict). */
     private val quotaBackoffMs: List<Long> = QUOTA_BACKOFF_MS,
@@ -258,7 +260,7 @@ class HybridContextPipeline(
         }
         fun onDeviceLabel() = models.onDeviceName() ?: ON_DEVICE_MODEL_LABEL
         // Balanced can fall back to the cloud, so a call stopped midway may already have been sent.
-        suspend fun attempt() = call(gateTimeoutMs, onCancel = { if (mode == PrivacyMode.BALANCED) rawText(null, MAYBE_SENT, inSession = false) }) {
+        suspend fun attempt(timeoutMs: Long = gateTimeoutMs) = call(timeoutMs, onCancel = { if (mode == PrivacyMode.BALANCED) rawText(null, MAYBE_SENT, inSession = false) }) {
             model.generate(prompt)
         }
         // Each attempt is timed and logged on its own, so the card shows the model's latency
@@ -279,6 +281,16 @@ class HybridContextPipeline(
             currentCoroutineContext().ensureActive()
             attemptStart = clock()
             outcome = attempt()
+            if (outcome.reply != null) update(work.id) { it.copy(note = null) }
+        }
+        // The phone's model can take longer than the usual limit while it loads after being idle,
+        // then answers in about a second. In Strict nothing leaves the phone, so one longer try is safe.
+        if (mode == PrivacyMode.STRICT && outcome.reply == null && outcome.error == null && outcome.label == TIMED_OUT) {
+            val retry = "trying again for up to ${slowGateTimeoutMs / 1000} s"
+            callLog?.add(CallRecord(attemptStart, Tier.ON_DEVICE, "gatekeeper ${onDeviceLabel()}", null, clock() - attemptStart, "${outcome.label}; $retry"))
+            update(work.id) { it.copy(note = "The phone's model is loading; $retry.") }
+            attemptStart = clock()
+            outcome = attempt(slowGateTimeoutMs)
             if (outcome.reply != null) update(work.id) { it.copy(note = null) }
         }
         val latency = clock() - attemptStart
@@ -372,7 +384,7 @@ class HybridContextPipeline(
     private suspend fun call(timeoutMs: Long, onCancel: () -> Unit, block: suspend () -> ModelReply): Outcome = try {
         val reply = withTimeoutOrNull(timeoutMs) { block() }
         when {
-            reply == null -> Outcome(null, "timed out")
+            reply == null -> Outcome(null, TIMED_OUT)
             reply.text.isNullOrBlank() -> Outcome(reply, "ok, empty reply")
             else -> Outcome(reply, "ok")
         }
@@ -396,6 +408,8 @@ class HybridContextPipeline(
     companion object {
         const val CHECKS_MAX = 30
         const val GATE_TIMEOUT_MS = 15_000L
+        const val SLOW_GATE_TIMEOUT_MS = 45_000L
+        const val TIMED_OUT = "timed out"
         const val VERIFY_TIMEOUT_MS = 30_000L
         val QUOTA_BACKOFF_MS = listOf(5_000L, 15_000L)
         const val ON_DEVICE = "ON_DEVICE"

@@ -16,8 +16,8 @@ export const DemoScript = {
     "Sorry, I was on mute.",
     // A claim that needs the place, the date and the topic to make sense.
     "They raised it again here last month.",
-    // A sentence with a name and a phone number in it.
-    "Call Mark at 555-0134 about the bus fare numbers.",
+    // A public fact next to a name and a phone number: only the fact may leave the phone.
+    "Remind Mark at 555-0134 that bus fares here went up to 3 dollars.",
   ],
   /** Long enough to read each card as it appears. */
   lineGapMs: 2_500,
