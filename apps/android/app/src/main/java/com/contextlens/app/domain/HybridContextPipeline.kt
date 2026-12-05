@@ -288,7 +288,7 @@ class HybridContextPipeline(
         if (mode == PrivacyMode.STRICT && outcome.reply == null && outcome.error == null && outcome.label == TIMED_OUT) {
             val retry = "trying again for up to ${slowGateTimeoutMs / 1000} s"
             callLog?.add(CallRecord(attemptStart, Tier.ON_DEVICE, "gatekeeper ${onDeviceLabel()}", null, clock() - attemptStart, "${outcome.label}; $retry"))
-            update(work.id) { it.copy(note = "The phone's model is loading; $retry.") }
+            update(work.id) { it.copy(note = "The phone's model is slow, it may still be loading; $retry.") }
             attemptStart = clock()
             outcome = attempt(slowGateTimeoutMs)
             if (outcome.reply != null) update(work.id) { it.copy(note = null) }
