@@ -132,12 +132,16 @@ export interface PipelineOptions {
   deviceStatus?: () => Promise<DeviceStatus>;
   clock?: () => number;
   gateTimeoutMs?: number;
+  /** The second, longer try in Strict after the on-device model timed out (it may still be loading). */
+  slowGateTimeoutMs?: number;
   verifyTimeoutMs?: number;
 }
 
 export const ON_DEVICE = "ON_DEVICE";
 /** As on Android (HybridContextPipeline.GATE_TIMEOUT_MS and VERIFY_TIMEOUT_MS). */
 export const GATE_TIMEOUT_MS = 15_000;
+export const SLOW_GATE_TIMEOUT_MS = 45_000;
+export const TIMED_OUT = "timed out";
 export const VERIFY_TIMEOUT_MS = 30_000;
 export const ON_DEVICE_MODEL_LABEL = "Gemini Nano in Chrome";
 export const MAYBE_SENT = "may have been sent";
@@ -171,6 +175,7 @@ export class WebPipeline {
   private readonly online: () => boolean;
   private readonly clock: () => number;
   private readonly gateTimeoutMs: number;
+  private readonly slowGateTimeoutMs: number;
   private readonly verifyTimeoutMs: number;
 
   private snapshot: PipelineSnapshot = { checks: [], counts: ZERO };
@@ -194,6 +199,7 @@ export class WebPipeline {
     this.deviceStatus = options.deviceStatus;
     this.clock = options.clock ?? Date.now;
     this.gateTimeoutMs = options.gateTimeoutMs ?? GATE_TIMEOUT_MS;
+    this.slowGateTimeoutMs = options.slowGateTimeoutMs ?? SLOW_GATE_TIMEOUT_MS;
     this.verifyTimeoutMs = options.verifyTimeoutMs ?? VERIFY_TIMEOUT_MS;
     this.base = { today: new Date().toISOString().slice(0, 10) };
   }
@@ -359,7 +365,14 @@ export class WebPipeline {
       this.update(work, (c) => ({ ...c, sentToCloud: true }));
     };
     // A Strict call runs on the device only: stopping it never leaves anything "maybe sent".
-    const outcome = await this.call(this.gateTimeoutMs, mode === "BALANCED", (signal) => model.generate(prompt, signal));
+    let outcome = await this.call(this.gateTimeoutMs, mode === "BALANCED", (signal) => model.generate(prompt, signal));
+    // The on-device model can take longer than the usual limit while it loads after being idle.
+    // In Strict nothing leaves the browser, so one longer try is safe.
+    if (mode === "STRICT" && outcome.reply === null && outcome.label === TIMED_OUT && !this.stale(work)) {
+      this.update(work, (c) => ({ ...c, note: `The on-device model is slow, it may still be loading; trying again for up to ${this.slowGateTimeoutMs / 1000} s.` }));
+      outcome = await this.call(this.slowGateTimeoutMs, false, (signal) => model.generate(prompt, signal));
+      if (outcome.reply !== null) this.update(work, (c) => ({ ...c, note: undefined }));
+    }
     const latency = this.clock() - start;
     const reply = outcome.reply;
     // Stopped midway: a Balanced call may already have been sent, so it is recorded; nothing else happens.
@@ -448,7 +461,7 @@ export class WebPipeline {
   /** One request with its own abort signal: a timeout, Clear or close() aborts it. */
   private async call(timeoutMs: number, mayLeave: boolean, block: (signal: AbortSignal) => Promise<ModelReply>): Promise<Outcome> {
     const stoppedLabel = (timedOut: boolean) => {
-      const what = timedOut ? "timed out" : "cancelled";
+      const what = timedOut ? TIMED_OUT : "cancelled";
       return mayLeave ? `${what}; ${MAYBE_SENT}` : what;
     };
     const controller = new AbortController();

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { CLEAN_QUESTION, FakeModel, FakeSource, GATE_CLAIM, held } from "../test/fakes";
 import { DemoScript } from "./demoScript";
 import { totals } from "./ledger";
-import { GATE_TIMEOUT_MS, WebPipeline, isCloudLimit, redact, searchUrl } from "./pipeline";
+import { GATE_TIMEOUT_MS, SLOW_GATE_TIMEOUT_MS, WebPipeline, isCloudLimit, redact, searchUrl } from "./pipeline";
 
 function pipeline(source: FakeSource, cloud = true, online = true) {
   const p = new WebPipeline({ models: source, cloudProject: () => cloud, online: () => online });
@@ -227,17 +227,56 @@ describe("stopping", () => {
   it("aborts a request that times out", async () => {
     const models = new FakeSource();
     const { model } = holding(models);
-    const p = new WebPipeline({ models, cloudProject: () => true, gateTimeoutMs: 5 });
+    const p = new WebPipeline({ models, cloudProject: () => true, gateTimeoutMs: 5, slowGateTimeoutMs: 5 });
     const check = await run(p, "They raised it again here last month.");
     expect(check.stage).toBe("FAILED");
     expect(check.note).toBe("gatekeeper: timed out");
     expect(model.signals[0]?.aborted).toBe(true);
   });
 
+  it("Strict tries once more with a longer limit after a timeout, on the device only", async () => {
+    const models = new FakeSource();
+    let calls = 0;
+    const onDevice = models.onDevice;
+    onDevice.generate = async (prompt) => {
+      onDevice.prompts.push(prompt);
+      calls += 1;
+      if (calls === 1) await new Promise((r) => setTimeout(r, 50));
+      return { text: GATE_CLAIM, source: "ON_DEVICE" };
+    };
+    const p = new WebPipeline({ models, cloudProject: () => true, gateTimeoutMs: 5, slowGateTimeoutMs: 1_000 });
+    const check = await run(p, "They raised it again here last month.");
+    expect(onDevice.prompts.length).toBe(2);
+    expect(check.stage).not.toBe("FAILED");
+    expect(check.note ?? "").not.toContain("timed out");
+    expect(check.note ?? "").not.toContain("may still be loading");
+    expect(p.ledger.entries.filter((e) => e.kind === "RAW_TEXT")).toEqual([]);
+  });
+
+  it("Strict gives up when the longer try times out too", async () => {
+    const models = new FakeSource();
+    const { model } = holding(models);
+    const p = new WebPipeline({ models, cloudProject: () => true, gateTimeoutMs: 5, slowGateTimeoutMs: 10 });
+    const check = await run(p, "They raised it again here last month.");
+    expect(check.stage).toBe("FAILED");
+    expect(check.note).toBe("gatekeeper: timed out");
+    expect(model.prompts.length).toBe(2);
+  });
+
+  it("Balanced does not retry a timed-out gatekeeper", async () => {
+    const models = new FakeSource();
+    const { model } = holding(models, "BALANCED");
+    const p = new WebPipeline({ models, cloudProject: () => true, gateTimeoutMs: 5, slowGateTimeoutMs: 5 });
+    p.setSession({ today: "2026-11-19", region: DemoScript.region, pinnedTopic: DemoScript.topic });
+    p.setMode("BALANCED");
+    await run(p, "They raised it again here last month.");
+    expect(model.prompts.length).toBe(1);
+  });
+
   it("a Strict gatekeeper that times out stayed on the device: nothing may have been sent", async () => {
     const models = new FakeSource();
     holding(models);
-    const p = new WebPipeline({ models, cloudProject: () => true, gateTimeoutMs: 5 });
+    const p = new WebPipeline({ models, cloudProject: () => true, gateTimeoutMs: 5, slowGateTimeoutMs: 5 });
     const check = await run(p, "They raised it again here last month.");
     expect(check.note).toBe("gatekeeper: timed out");
     expect(check.note).not.toContain("may have been sent");
@@ -254,6 +293,7 @@ describe("stopping", () => {
 
   it("waits as long as Android for the gatekeeper", () => {
     expect(GATE_TIMEOUT_MS).toBe(15_000);
+    expect(SLOW_GATE_TIMEOUT_MS).toBe(45_000);
   });
 });
 

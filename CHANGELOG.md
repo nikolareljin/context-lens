@@ -6,7 +6,7 @@ All notable changes are listed here. Versions follow [SemVer](https://semver.org
 
 ### Fixed
 
-- Android, Strict: when the phone's model times out (it can take more than 15 s to load after being idle), the sentence is tried once more with a 45 s limit instead of ending as "gatekeeper: timed out". Nothing leaves the phone in Strict, so the second try is safe. Balanced is not retried.
+- Android and web, Strict: when the on-device model times out (it can take more than 15 s to load after being idle), the sentence is tried once more with a 45 s limit instead of ending as "gatekeeper: timed out". Nothing leaves the device in Strict, so the second try is safe. Balanced is not retried.
 - The demo's personal-data line now carries a checkable fact next to the name and phone number ("Remind Mark at 555-0134 that bus fares here went up to 3 dollars."), so the card shows the clean question without them. Before, the line had no fact, and the model answered "no checkable claim".
 - The one-line extension install prefers Google Chrome when it is installed: it opens Chrome's extensions page and prints the four clicks, so ContextLens stays in your usual Chrome, with Gemini Nano. Before, an installed Chromium won, and ContextLens was loaded only in the separate window the command opened, not in Chromium opened from the menu. In the Chromium-only case the command now says so and how to add it to the usual profile.
 
